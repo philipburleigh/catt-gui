@@ -1,0 +1,38 @@
+name: Release
+
+# Push a tag like v0.1.0 to build Cast.app and attach it to a GitHub release.
+# Run it by hand (workflow_dispatch) to get the app as a workflow artifact instead.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  macos-app:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install . pyinstaller pytest
+      - run: pytest
+      - name: Check drag-and-drop loads
+        run: python -c "from tkinterdnd2 import TkinterDnD; print('tkdnd', TkinterDnD.Tk().TkdndVersion)"
+      - name: Build Cast.app
+        run: pyinstaller --noconfirm --windowed --name Cast --osx-bundle-identifier io.github.philipburleigh.catt-gui catt_gui.py
+      - name: Check the bundled catt runs
+        run: dist/Cast.app/Contents/MacOS/Cast --run-catt --help
+      - run: ditto -c -k --keepParent dist/Cast.app Cast-macOS-arm64.zip
+      - if: startsWith(github.ref, 'refs/tags/')
+        run: gh release create "$GITHUB_REF_NAME" Cast-macOS-arm64.zip --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Cast-macOS-arm64
+          path: Cast-macOS-arm64.zip
