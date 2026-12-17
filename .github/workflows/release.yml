@@ -23,7 +23,7 @@ jobs:
       - name: Check drag-and-drop loads
         run: python -c "from tkinterdnd2 import TkinterDnD; print('tkdnd', TkinterDnD.Tk().TkdndVersion)"
       - name: Build Cast.app
-        run: pyinstaller --noconfirm --windowed --name Cast --osx-bundle-identifier io.github.philipburleigh.catt-gui catt_gui.py
+        run: pyinstaller --noconfirm --windowed --name Cast --osx-bundle-identifier io.github.philipburleigh.catt-gui --icon icon/icon.icns catt_gui.py
       - name: Check the bundled catt runs
         run: dist/Cast.app/Contents/MacOS/Cast --run-catt --help
       - run: ditto -c -k --keepParent dist/Cast.app Cast-macOS-arm64.zip

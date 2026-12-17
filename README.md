@@ -1,3 +1,5 @@
+<img src="icon/icon.svg" width="128" alt="">
+
 # catt-gui
 
 A small window for casting local videos to a Chromecast, so you don't need the command line.
