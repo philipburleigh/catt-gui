@@ -48,6 +48,10 @@ plays on any Chromecast (H.264 up to 1080p, AAC audio). Only the parts that need
 just the wrong audio converts in seconds. The copy is saved next to the original as `<name>-chromecast.mp4` and
 reused next time.
 
+- What needs converting depends on the Chromecast. 4K models (Chromecast Ultra, Google TV Streamer) also play
+  4K, HEVC and HDR, so for them only the file type and audio are fixed and the video stays 4K. The 4K Chromecast with
+  Google TV reports the same model name as the old 1080p Chromecasts, so the app can't tell them apart: it offers to
+  convert, and you can choose **No** to try the original first.
 - ffmpeg isn't bundled. If it's missing, the app offers to install it with Homebrew, or opens the ffmpeg download page.
 - Subtitles inside the video aren't kept; add a separate `.srt` or `.vtt` file instead.
 - HDR is converted to normal colour on macOS only; on other systems HDR videos look washed out after converting.

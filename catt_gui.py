@@ -33,6 +33,14 @@ MAX_WIDTH_PX = 1920
 MAX_HEIGHT_PX = 1080
 CONVERTED_SUFFIX = "-chromecast.mp4"
 
+# 4K models also play HEVC, VP9 and HDR. Model names come from `catt scan`; the 4K Chromecast with
+# Google TV and the old 1080p Chromecasts both just say "Chromecast", so those stay "unknown".
+FOUR_K_MODEL_NAMES = ("chromecast ultra", "google tv streamer")
+HD_ONLY_MODEL_NAMES = ("chromecast hd",)
+CHROMECAST_4K_VIDEO_CODECS = CHROMECAST_VIDEO_CODECS | {"hevc", "vp9"}
+MAX_4K_WIDTH_PX = 3840
+MAX_4K_HEIGHT_PX = 2160
+
 # Apps opened from Finder get a minimal PATH, so also look where Homebrew installs.
 HOMEBREW_BIN_DIRS = ["/opt/homebrew/bin", "/usr/local/bin"]
 FFMPEG_DOWNLOAD_URL = "https://ffmpeg.org/download.html"
@@ -64,14 +72,24 @@ def find_tool(name: str) -> str | None:
     return shutil.which(name, path=get_search_path())
 
 
-def parse_device_names(scan_output: str) -> list[str]:
-    """`catt scan` prints lines like '192.168.0.179 - Living Room - Google Inc. Chromecast'."""
-    names = []
+def parse_devices(scan_output: str) -> dict[str, str]:
+    """Model by device name. `catt scan` prints lines like '192.168.0.179 - Living Room - Google Inc. Chromecast'."""
+    model_by_name = {}
     for line in scan_output.splitlines():
         parts = line.strip().split(" - ")
         if len(parts) >= 3:
-            names.append(" - ".join(parts[1:-1]))
-    return names
+            model_by_name[" - ".join(parts[1:-1])] = parts[-1]
+    return model_by_name
+
+
+def get_device_resolution(model: str) -> str:
+    """'4k', '1080p', or 'unknown' when the model name doesn't say."""
+    model = model.lower()
+    if any(name in model for name in FOUR_K_MODEL_NAMES):
+        return "4k"
+    if any(name in model for name in HD_ONLY_MODEL_NAMES):
+        return "1080p"
+    return "unknown"
 
 
 def parse_status(status_output: str) -> dict[str, str]:
@@ -106,10 +124,15 @@ def find_stream(probe: dict, codec_type: str) -> dict | None:
     )
 
 
-def get_video_problems(video: dict) -> list[str]:
+def get_video_problems(video: dict, is_4k_device: bool = False) -> list[str]:
     problems = []
-    if video.get("codec_name") not in CHROMECAST_VIDEO_CODECS:
+    codecs = CHROMECAST_4K_VIDEO_CODECS if is_4k_device else CHROMECAST_VIDEO_CODECS
+    if video.get("codec_name") not in codecs:
         problems.append(f"uses {video.get('codec_name', 'unknown').upper()} video")
+    if is_4k_device:
+        if video.get("width", 0) > MAX_4K_WIDTH_PX or video.get("height", 0) > MAX_4K_HEIGHT_PX:
+            problems.append("is larger than 4K")
+        return problems
     if video.get("width", 0) > MAX_WIDTH_PX or video.get("height", 0) > MAX_HEIGHT_PX:
         problems.append("is larger than 1080p")
     if video.get("color_transfer") in HDR_TRANSFERS:
@@ -125,11 +148,11 @@ def get_audio_problems(audio: dict) -> list[str]:
     return [f"has {audio.get('codec_name', 'unknown').upper()} audio"]
 
 
-def get_conversion_reasons(path: Path, probe: dict) -> list[str]:
+def get_conversion_reasons(path: Path, probe: dict, is_4k_device: bool = False) -> list[str]:
     """Why a video may not play on a Chromecast; empty when it should play."""
     video, audio = find_stream(probe, "video"), find_stream(probe, "audio")
     reasons = [] if path.suffix.lower() in CHROMECAST_CONTAINER_SUFFIXES else [f"is a {path.suffix.lower()} file"]
-    reasons += get_video_problems(video) if video else []
+    reasons += get_video_problems(video, is_4k_device) if video else []
     reasons += get_audio_problems(audio) if audio else []
     return reasons
 
@@ -138,11 +161,14 @@ def get_converted_path(source: Path) -> Path:
     return source.with_name(source.stem + CONVERTED_SUFFIX)
 
 
-def build_convert_command(ffmpeg: str, source: Path, target: Path, probe: dict, platform: str) -> list[str]:
-    """An ffmpeg command that makes an MP4 any Chromecast plays, re-encoding only the streams that need it."""
+def build_convert_command(ffmpeg: str, source: Path, target: Path, probe: dict, platform: str, is_4k_device: bool = False) -> list[str]:
+    """An ffmpeg command for an MP4 the Chromecast plays, re-encoding only the streams that need it.
+
+    A 4K device keeps 4K/HEVC/HDR video as it is; any video that does need re-encoding becomes 1080p H.264.
+    """
     video, audio = find_stream(probe, "video"), find_stream(probe, "audio")
     input_args, video_args = [], ["-c:v", "copy"]
-    if video and get_video_problems(video):
+    if video and get_video_problems(video, is_4k_device):
         width_px = min(int(video.get("width") or MAX_WIDTH_PX), MAX_WIDTH_PX)
         if platform == "darwin":
             # VideoToolbox decodes, scales and maps HDR to normal colour on the GPU.
@@ -181,6 +207,9 @@ class App:
         self.is_status_pending = False
         self.is_muted = False
         self.is_checking_media = False
+        self.checked_media: tuple[Path, bool] | None = None  # (video, is_4k_device) last checked
+        self.model_by_device_name: dict[str, str] = {}
+        self.is_scanning = False
         self.task_process: subprocess.Popen | None = None  # ffmpeg converting, or Homebrew installing ffmpeg
         self.task_title = ""
         self.is_cancelling_task = False
@@ -221,7 +250,7 @@ class App:
         ttk.Label(device_row, text="Cast to:").pack(side="left")
         self.device_box = ttk.Combobox(device_row, state="readonly")
         self.device_box.pack(side="left", fill="x", expand=True, padx=6)
-        self.device_box.bind("<<ComboboxSelected>>", lambda _event: self.refresh_widgets())
+        self.device_box.bind("<<ComboboxSelected>>", lambda _event: self.on_device_changed())
         self.refresh_button = ttk.Button(device_row, text="Refresh", command=self.scan_devices)
         self.refresh_button.pack(side="right")
 
@@ -347,10 +376,27 @@ class App:
 
     # ---- checking and converting ---------------------------------------------
 
+    def get_device_resolution(self) -> str:
+        return get_device_resolution(self.model_by_device_name.get(self.device_box.get(), ""))
+
+    def is_4k_device(self) -> bool:
+        return self.get_device_resolution() == "4k"
+
+    def on_device_changed(self) -> None:
+        """A 4K device plays more, so check the video again when the device changes what it can play."""
+        self.refresh_widgets()
+        if self.media_path and self.can_change_media() and not self.is_checking_media and self.checked_media != (self.media_path, self.is_4k_device()):
+            self.check_media()
+
     def check_media(self) -> None:
         source = self.media_path
         if source.suffix.lower() not in VIDEO_SUFFIXES or source.name.endswith(CONVERTED_SUFFIX):
             return
+        if self.is_scanning:
+            self.show_message("Finding your Chromecast before checking the video…")
+            return  # on_scan_done checks it, knowing what the device plays
+        is_4k_device = self.is_4k_device()
+        self.checked_media = (source, is_4k_device)
         ffprobe = find_tool("ffprobe")
         if not ffprobe:
             # Without ffprobe only the file type tells us anything.
@@ -362,11 +408,11 @@ class App:
         self.refresh_widgets()
 
         def work() -> None:
-            self.post(self.on_media_checked, source, probe_media(ffprobe, source))
+            self.post(self.on_media_checked, source, probe_media(ffprobe, source), is_4k_device)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def on_media_checked(self, source: Path, probe: dict | None) -> None:
+    def on_media_checked(self, source: Path, probe: dict | None, is_4k_device: bool) -> None:
         self.is_checking_media = False
         self.refresh_widgets()
         if source != self.media_path:
@@ -374,21 +420,26 @@ class App:
         if probe is None:
             self.show_message("Couldn't read this video, so it may not play.")
             return
-        reasons = get_conversion_reasons(source, probe)
+        reasons = get_conversion_reasons(source, probe, is_4k_device)
         if reasons:
             self.offer_conversion(source, reasons)
         else:
             self.show_message("Ready to cast.")
+        self.on_device_changed()  # the device may have changed during the check
 
     def offer_conversion(self, source: Path, reasons: list[str]) -> None:
         target = get_converted_path(source)
         if target.exists():
             self.use_converted(source, target, f"Using the converted copy, {target.name}.")
             return
+        resolution = self.get_device_resolution()
+        device_text = {"4k": "a 4K Chromecast", "1080p": "your Chromecast"}.get(resolution, "every Chromecast")
         question = (
-            f"{source.name} {join_reasons(reasons)}, so it may not play on a Chromecast.\n\n"
-            "Convert it to an MP4 that plays on any Chromecast? This takes a few minutes, and the original file is kept."
+            f"{source.name} {join_reasons(reasons)}, so it may not play on {device_text}.\n\n"
+            "Convert it to an MP4 that will play? This takes a few minutes, and the original file is kept."
         )
+        if resolution == "unknown":
+            question += "\n\nIf your Chromecast supports 4K, choose No to try the original first."
         if messagebox.askyesno("Convert video?", question, parent=self.root):
             self.ensure_ffmpeg(lambda: self.start_conversion(source))
         else:
@@ -423,7 +474,7 @@ class App:
             return
         target = get_converted_path(source)
         self.partial_path = target.with_name(target.stem + ".part.mp4")
-        command = build_convert_command(find_tool("ffmpeg"), source, self.partial_path, probe, sys.platform)
+        command = build_convert_command(find_tool("ffmpeg"), source, self.partial_path, probe, sys.platform, self.is_4k_device())
 
         def on_converted(is_ok: bool, is_cancelled: bool, error: str) -> None:
             if is_ok:
@@ -518,18 +569,21 @@ class App:
         self.run_catt(["-d", self.cast_device, command, *args], on_done)
 
     def scan_devices(self) -> None:
+        self.is_scanning = True
         self.refresh_button.state(["disabled"])
         self.device_box.set("Searching for devices…")
         self.run_catt(["scan"], self.on_scan_done)
 
     def on_scan_done(self, is_ok: bool, output: str) -> None:
-        names = parse_device_names(output) if is_ok else []
+        self.is_scanning = False
+        self.model_by_device_name = parse_devices(output) if is_ok else {}
+        names = list(self.model_by_device_name)
         previous_name = self.device_box.get()
         self.device_box["values"] = names
         self.device_box.set(previous_name if previous_name in names else (names[0] if names else ""))
         if not names:
             self.show_message("No Chromecasts found. Check that this Mac is on the same Wi‑Fi, then press Refresh.")
-        self.refresh_widgets()
+        self.on_device_changed()
 
     # ---- casting --------------------------------------------------------------
 

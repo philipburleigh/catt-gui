@@ -3,9 +3,10 @@ from pathlib import Path
 from catt_gui import (
     build_convert_command,
     get_conversion_reasons,
+    get_device_resolution,
     get_progress_percent,
     join_reasons,
-    parse_device_names,
+    parse_devices,
     parse_status,
 )
 
@@ -24,9 +25,14 @@ FRIENDLY_PROBE = {
 }
 
 
-def test_parse_device_names():
-    output = "Scanning Chromecasts...\n192.168.0.179 - Fjernsyn i Stue - Google Inc. Chromecast HD\n10.0.0.2 - Den - TV - Google Inc. Chromecast\n"
-    assert parse_device_names(output) == ["Fjernsyn i Stue", "Den - TV"]
+def test_parse_devices():
+    output = "Scanning Chromecasts...\n192.168.0.179 - Fjernsyn i Stue - Google Inc. Chromecast HD\n10.0.0.2 - Den - TV - Google Inc. Chromecast Ultra\n"
+    model_by_name = parse_devices(output)
+    assert model_by_name == {"Fjernsyn i Stue": "Google Inc. Chromecast HD", "Den - TV": "Google Inc. Chromecast Ultra"}
+    assert get_device_resolution(model_by_name["Fjernsyn i Stue"]) == "1080p"
+    assert get_device_resolution(model_by_name["Den - TV"]) == "4k"
+    assert get_device_resolution("Google Inc. Chromecast") == "unknown"
+    assert get_device_resolution("") == "unknown"
 
 
 def test_parse_status():
@@ -45,6 +51,8 @@ def test_get_conversion_reasons():
     assert get_conversion_reasons(Path("film.mp4"), FRIENDLY_PROBE) == ["has AC3 audio"]
     assert get_conversion_reasons(Path("film.mp4"), {"streams": [FRIENDLY_PROBE["streams"][1]]}) == []
     assert join_reasons(["a", "b", "c"]) == "a, b and c"
+    # A 4K device plays the 4K HEVC HDR video; only the container and audio are a problem.
+    assert get_conversion_reasons(Path("film.mkv"), HDR_4K_PROBE, is_4k_device=True) == ["is a .mkv file", "has EAC3 audio"]
 
 
 def test_build_convert_command_only_reencodes_what_is_needed():
@@ -55,6 +63,9 @@ def test_build_convert_command_only_reencodes_what_is_needed():
     command = build_convert_command("ffmpeg", Path("in.mkv"), Path("out.mp4"), HDR_4K_PROBE, "darwin")
     assert command[command.index("-c:v") + 1] == "h264_videotoolbox"
     assert "scale_vt=w=1920:h=-2" in command[command.index("-vf") + 1]
+
+    command = build_convert_command("ffmpeg", Path("in.mkv"), Path("out.mp4"), HDR_4K_PROBE, "darwin", is_4k_device=True)
+    assert command[command.index("-c:v") + 1] == "copy"
 
     command = build_convert_command("ffmpeg", Path("in.mkv"), Path("out.mp4"), HDR_4K_PROBE, "linux")
     assert command[command.index("-c:v") + 1] == "libx264"
