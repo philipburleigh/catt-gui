@@ -4,7 +4,7 @@
 
 A small window for casting local videos to a Chromecast, so you don't need the command line.
 
-1. Drop a video on the window, or click to choose one.
+1. Drop a video on the window, or click to choose one. If it won't play on a Chromecast, the app offers to convert it.
 2. Optionally add subtitles (`.srt` or `.vtt`): press **Add…**, or drop the file on the window.
 3. Pick a Chromecast and press **Cast**.
 4. While it plays: rewind/forward 30 s, play/pause, stop, volume and mute.
@@ -40,17 +40,18 @@ git tag v0.1.1 && git push origin v0.1.1
 Keep the window open while you watch: catt serves the file from your computer to the Chromecast.
 On macOS the app stops the computer from sleeping while it casts.
 
-## If the TV shows nothing
+## Converting videos
 
-Chromecasts only play some formats. 4K, HEVC/H.265 or MKV files often fail without an error.
-Convert to a 1080p H.264 MP4 with [ffmpeg](https://ffmpeg.org) first, for example on a Mac:
+Chromecasts only play some formats, and 4K, HDR, HEVC/H.265, MKV or Dolby audio often fail without an error.
+When you choose a video, the app checks it with [ffmpeg](https://ffmpeg.org) and offers to convert it to an MP4 that
+plays on any Chromecast (H.264 up to 1080p, AAC audio). Only the parts that need it are re-encoded, so a file with
+just the wrong audio converts in seconds. The copy is saved next to the original as `<name>-chromecast.mp4` and
+reused next time.
 
-```sh
-ffmpeg -hwaccel videotoolbox -hwaccel_output_format videotoolbox_vld -i input.mkv \
-  -map 0:v:0 -map 0:a:0 \
-  -vf "scale_vt=w=1920:h=-2:color_matrix=bt709:color_primaries=bt709:color_transfer=bt709" \
-  -c:v h264_videotoolbox -b:v 6M -c:a aac -ac 2 -b:a 160k -movflags +faststart output.mp4
-```
+- ffmpeg isn't bundled. If it's missing, the app offers to install it with Homebrew, or opens the ffmpeg download page.
+- Subtitles inside the video aren't kept; add a separate `.srt` or `.vtt` file instead.
+- HDR is converted to normal colour on macOS only; on other systems HDR videos look washed out after converting.
+- If a video still doesn't start on the TV after 20 seconds, the app offers to stop and convert it.
 
 ## Licenses
 
